@@ -46,4 +46,4 @@ fa "Write a Python function to calculate Fibonacci numbers"
 
 ## License
 
-MIT (or choose another license that fits your preference)
+MIT
