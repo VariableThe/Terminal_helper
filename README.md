@@ -61,7 +61,8 @@ The model, provider and data handling can vary between requests. Use
 `unset OPENROUTER_MODEL` to restore the default.
 
 Neither command retries with a different model or router. Failures print to
-stderr and exit with status 1. A failed stream can leave partial text on stdout.
+stderr and exit with status 1. Errors never echo raw transport exceptions or
+provider bodies, which can contain credentials. A failed stream can leave partial text on stdout.
 If the model is unavailable, check the catalog and change the relevant model
 variable before trying again.
 

@@ -2,6 +2,7 @@
 
 import os
 import sys
+from http import HTTPStatus
 
 import requests
 
@@ -36,20 +37,17 @@ def run_cli(ask_ai, model_var):
     except ConfigurationError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-    except (ChatError, requests.RequestException) as exc:
+    except ChatError as exc:
+        # ChatError contains only messages authored by this client, never a
+        # provider body or raw requests exception.
         print(f"Error ({model_var}): {exc}", file=sys.stderr)
         return 1
+    except requests.RequestException as exc:
+        # InvalidHeader, in particular, can include the full Authorization value.
+        detail = "Request timed out." if isinstance(exc, requests.Timeout) else "Request failed."
+        print(f"Error ({model_var}): {detail}", file=sys.stderr)
+        return 1
     return 0
-
-
-def error_message(payload):
-    if isinstance(payload, dict):
-        error = payload.get("error", payload)
-        if isinstance(error, dict):
-            error = error.get("message")
-        if isinstance(error, str) and error.strip():
-            return error.strip()
-    return "Provider returned an error"
 
 
 def read_json(response):
@@ -61,10 +59,12 @@ def read_json(response):
 
 def check_http(response):
     if response.status_code != 200:
+        # Use the standard reason phrase, not the server's reason or body:
+        # error responses can echo credentials, headers or the user's prompt.
         try:
-            detail = error_message(response.json())
+            detail = HTTPStatus(response.status_code).phrase
         except ValueError:
-            detail = response.reason
+            detail = "Provider request failed"
         raise ChatError(f"HTTP {response.status_code}: {detail}")
 
 
@@ -72,7 +72,7 @@ def content(payload, *, streaming=False):
     if not isinstance(payload, dict):
         raise ChatError("Invalid chat response")
     if payload.get("error"):
-        raise ChatError(error_message(payload))
+        raise ChatError("Provider returned a chat error")
 
     choices = payload.get("choices")
     if streaming and choices == [] and "usage" in payload:
@@ -82,7 +82,7 @@ def content(payload, *, streaming=False):
 
     choice = choices[0]
     if choice.get("error") or choice.get("finish_reason") == "error":
-        raise ChatError(error_message(choice))
+        raise ChatError("Provider returned an error instead of text")
     message = choice.get("delta" if streaming else "message")
     if streaming and message is None and choice.get("finish_reason"):
         return ""

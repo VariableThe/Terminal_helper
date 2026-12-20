@@ -82,9 +82,10 @@ class CLITest(unittest.TestCase):
                 self.assertIn(variable, err)
         self.post.assert_not_called()
 
-    def test_http_error_reports_provider_reason_without_fallback(self):
+    def test_http_error_reports_status_without_fallback_or_provider_body(self):
         self.response.status_code = 404
-        self.response.json.return_value = {"error": {"message": "No endpoints found"}}
+        self.response.json.return_value = {"error": {"message": "Never print provider error bodies"}}
+        self.response.reason = "Never print provider status reasons"
         for script, env, variable in (
             (OR, OR_ENV, "OPENROUTER_MODEL"),
             (HF, HF_ENV, "HUGGINGFACE_MODEL"),
@@ -94,15 +95,17 @@ class CLITest(unittest.TestCase):
                 status, out, err = self.run_cli(script, env, "example")
                 self.assertEqual((status, out), (1, ""))
                 self.assertIn("404", err)
-                self.assertIn("No endpoints found", err)
+                self.assertIn("Not Found", err)
+                self.assertNotIn("Never print", err)
                 self.assertIn(variable, err)
                 self.post.assert_called_once()
 
     def test_timeout_and_non_json_http_error(self):
-        self.post.side_effect = requests.Timeout("timed out")
+        self.post.side_effect = requests.Timeout("dummy secret in transport exception")
         status, _, err = self.run_cli(HF, HF_ENV, "example")
         self.assertEqual(status, 1)
         self.assertIn("timed out", err)
+        self.assertNotIn("dummy secret", err)
         self.post.side_effect = None
         self.response.status_code = 502
         self.response.json.side_effect = ValueError()
@@ -116,15 +119,35 @@ class CLITest(unittest.TestCase):
                 self.response.json.return_value = payload
                 status, out, err = self.run_cli(HF, HF_ENV, "example")
                 self.assertEqual((status, out), (1, ""))
-                expected = "Model retired" if payload and "error" in payload else "Invalid"
+                expected = "Provider returned a chat error" if payload and "error" in payload else "Invalid"
                 self.assertIn(expected, err)
+                self.assertNotIn("Model retired", err)
 
     def test_json_error_instead_of_stream(self):
         self.response.headers = {"Content-Type": "application/json; charset=utf-8"}
         self.response.json.return_value = {"error": {"message": "Quota exceeded"}}
         status, out, err = self.run_cli(OR, OR_ENV, "example")
         self.assertEqual((status, out), (1, ""))
-        self.assertIn("Quota exceeded", err)
+        self.assertIn("JSON instead of a text stream", err)
+        self.assertNotIn("Quota exceeded", err)
+
+    def test_malformed_authorization_never_prints_credentials(self):
+        sample = "test-key-not-a-real-credential\ninvalid-header-tail"
+
+        def prepare_only(url, **kwargs):
+            return requests.Request("POST", url, headers=kwargs["headers"]).prepare()
+
+        self.post.side_effect = prepare_only  # raises InvalidHeader before any network call
+        for script, env, key_var in (
+            (HF, HF_ENV, "HUGGINGFACE_API_TOKEN"),
+            (OR, OR_ENV, "OPENROUTER_API_KEY"),
+        ):
+            with self.subTest(script=script):
+                status, out, err = self.run_cli(script, {**env, key_var: sample}, "example")
+                self.assertEqual((status, out), (1, ""))
+                self.assertIn("Request failed.", err)
+                self.assertNotIn("test-key-not-a-real-credential", out + err)
+                self.assertNotIn("invalid-header-tail", out + err)
 
     def test_empty_stream_is_an_error(self):
         self.response.iter_lines.return_value = [b"data: [DONE]"]
@@ -134,7 +157,7 @@ class CLITest(unittest.TestCase):
 
     def test_partial_stream_fails_on_error_or_disconnect(self):
         for event, reason in (
-            (b'data: {"error":{"message":"No capacity"}}', "No capacity"),
+            (b'data: {"error":{"message":"No capacity"}}', "Provider returned a chat error"),
             (b'data: {"choices":[{"finish_reason":"error"}]}', "error"),
             (b'data: {bad json}', "JSON"),
             (b'', "[DONE]"),
@@ -149,6 +172,7 @@ class CLITest(unittest.TestCase):
                 self.assertIn("Partial", out)
                 self.assertIn(reason, err)
                 self.assertNotIn("Traceback", err)
+                self.assertNotIn("No capacity", err)
 
 
 if __name__ == "__main__":

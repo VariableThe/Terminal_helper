@@ -7,8 +7,6 @@ from chat_api import (
     ChatError,
     check_http,
     content,
-    error_message,
-    read_json,
     run_cli,
     settings,
 )
@@ -59,7 +57,7 @@ def ask_ai(prompt):
     ) as response:
         check_http(response)
         if "application/json" in response.headers.get("Content-Type", "").lower():
-            raise ChatError(error_message(read_json(response)))
+            raise ChatError("Provider returned JSON instead of a text stream")
 
         full_response = ""
         with Live(
