@@ -1,95 +1,78 @@
 #!/usr/bin/env python3
 import json
-import os
-import sys
 
 import requests
 
-# Try to load the formatting library
+from chat_api import (
+    ChatError,
+    check_http,
+    content,
+    run_cli,
+    settings,
+)
+
 try:
     from rich.console import Console
     from rich.live import Live
     from rich.markdown import Markdown
 except ImportError:
-    print("Error: The 'rich' library is required for markdown and streaming.")
-    print("Please install it by running: pip install rich")
-    sys.exit(1)
-
-API_KEY = os.getenv("OPENROUTER_API_KEY")
-if not API_KEY:
-    print("Error: OPENROUTER_API_KEY environment variable is not set.")
-    sys.exit(1)
+    raise SystemExit("Error: Install Rich with 'python -m pip install rich'.")
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
+DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free"
 
-# Using Nemotron since it worked well for you
-MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
+
+def stream_text(response):
+    for line in response.iter_lines():
+        if not line.startswith(b"data:"):
+            continue  # Blank line, comment or other SSE field.
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            return
+        try:
+            chunk = json.loads(data)
+        except ValueError as exc:
+            raise ChatError("Invalid JSON in stream") from exc
+        yield content(chunk, streaming=True)
+    raise ChatError("Stream ended before [DONE]")
 
 
 def ask_ai(prompt):
+    key, model = settings("OPENROUTER_API_KEY", "OPENROUTER_MODEL", DEFAULT_MODEL)
     headers = {
-        "Authorization": f"Bearer {API_KEY}",
+        "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
         "HTTP-Referer": "https://github.com/VariableThe",
         "X-Title": "Terminal AI Assistant",
     }
-
     data = {
-        "model": MODEL,
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 1024,
-        "stream": True,  # Tells the API to stream the response
+        "stream": True,
     }
 
-    console = Console()
-    full_response = ""
+    with requests.post(
+        API_URL, headers=headers, json=data, timeout=30, stream=True, allow_redirects=False
+    ) as response:
+        check_http(response)
+        if "application/json" in response.headers.get("Content-Type", "").lower():
+            raise ChatError("Provider returned JSON instead of a text stream")
 
-    try:
-        # Request with stream=True enabled
-        response = requests.post(
-            API_URL, headers=headers, json=data, timeout=15, stream=True
-        )
-        response.raise_for_status()
-
-        # Render the text block in real-time
+        full_response = ""
         with Live(
             Markdown(""),
-            console=console,
+            console=Console(),
             refresh_per_second=15,
             vertical_overflow="visible",
         ) as live:
-            for line in response.iter_lines():
-                if line:
-                    decoded_line = line.decode("utf-8")
-                    # Parse the Server-Sent Events (SSE)
-                    if decoded_line.startswith("data: "):
-                        content = decoded_line[6:]
-
-                        # Stop when the stream is finished
-                        if content.strip() == "[DONE]":
-                            break
-
-                        try:
-                            chunk = json.loads(content)
-                            delta = chunk["choices"][0].get("delta", {})
-                            text = delta.get("content", "")
-
-                            # Append new text and update the terminal display
-                            if text:
-                                full_response += text
-                                live.update(Markdown(full_response))
-                        except json.JSONDecodeError:
-                            continue
-
-    except Exception as e:
-        console.print(f"[red]API Error: {str(e)}[/red]")
+            for text in stream_text(response):
+                if text:
+                    full_response += text
+                    live.update(Markdown(full_response))
+        if not full_response.strip():
+            raise ChatError("Stream returned no text")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("Usage: fa 'Your question here'")
-        sys.exit(1)
-
-    user_input = " ".join(sys.argv[1:])
-    ask_ai(user_input)
-    print()  # Prints a final newline so your terminal prompt looks clean
+    raise SystemExit(run_cli(ask_ai, "OPENROUTER_MODEL"))
